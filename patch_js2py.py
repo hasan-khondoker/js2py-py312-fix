@@ -8,23 +8,21 @@ Fixes two known issues:
 
 import sys
 import os
+import re
 import site
 import importlib
 
 def find_site_packages_path(file_rel_path):
     """Find a file in installed site-packages and return its absolute path."""
-    # Get a list of site-packages directories
     possible_paths = site.getsitepackages()
     if site.USER_SITE:
         possible_paths.insert(0, site.USER_SITE)
 
-    # Add common locations not always covered by site
     if sys.platform.startswith('linux'):
         possible_paths.append(
             f'/home/{os.getenv("USER")}/.local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
         )
     
-    # Termux specific path
     if os.path.exists('/data/data/com.termux'):
         possible_paths.append(
             f'/data/data/com.termux/files/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
@@ -35,7 +33,6 @@ def find_site_packages_path(file_rel_path):
         if os.path.exists(full_path):
             return full_path
             
-    # Fallback for finding the library path
     try:
         spec = importlib.util.find_spec('js2py')
         if spec and spec.origin:
@@ -49,24 +46,25 @@ def find_site_packages_path(file_rel_path):
     return None
 
 def patch_injector_file(file_path):
-    """Apply the patch to js2py/utils/injector.py"""
+    """Apply the patch to js2py/utils/injector.py using regex for robustness."""
     print(f"Checking: {file_path}")
     
     try:
         with open(file_path, 'r') as f:
             content = f.read()
         
-        old_line = 'arg = name_translations[inst.arg]'
-        if old_line not in content:
+        # Use regex to find the line, ignoring whitespace variations
+        pattern = re.compile(r"arg\s*=\s*name_translations\[inst\.arg\]")
+        if not pattern.search(content):
             print("✓ injector.py does not need patching or is already patched.")
             return True
 
         print(f"Patching injector.py...")
-        new_line = 'arg = name_translations.get(inst.arg)'
-        content = content.replace(old_line, new_line)
+        # Replace with .get()
+        new_content = pattern.sub("arg = name_translations.get(inst.arg)", content)
         
         with open(file_path, 'w') as f:
-            f.write(content)
+            f.write(new_content)
         
         print("✓ Patch applied successfully to injector.py!")
         return True
@@ -87,15 +85,14 @@ def patch_jseval_file(file_path):
         with open(file_path, 'r') as f:
             content = f.read()
 
-        old_line = 'local_scope = inspect.stack()[3][0].f_locals["var"]'
+        old_line = 'local_scope = inspect.stack()[3][0].f_locals[\'var\']'
         if old_line not in content:
             print("✓ jseval.py does not need patching or is already patched.")
             return True
 
         print(f"Patching jseval.py...")
-        new_line = 'local_scope = sys._getframe(3).f_locals["var"]'
+        new_line = 'local_scope = sys._getframe(3).f_locals[\'var\']'
         
-        # Add 'import sys' if not already there
         if 'import sys' not in content:
             content = 'import sys\n' + content
             
@@ -119,10 +116,17 @@ def verify_patch():
     """Verify that js2py can be imported and works"""
     print("\nVerifying patch...")
     try:
+        # Clear any cached modules
+        if 'js2py' in sys.modules:
+            del sys.modules['js2py']
+        if 'js2py.utils.injector' in sys.modules:
+            del sys.modules['js2py.utils.injector']
+        if 'js2py.host.jseval' in sys.modules:
+            del sys.modules['js2py.host.jseval']
+
         import js2py
         print("✓ js2py imported successfully!")
         
-        # Test basic functionality from user's test case
         result = js2py.eval_js('2 + 2')
         if result == 4:
             print("✓ js2py.eval_js('2 + 2') returned 4.")
@@ -147,6 +151,8 @@ def verify_patch():
         return True
     except Exception as e:
         print(f"✗ Verification failed: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 def main():
@@ -155,7 +161,6 @@ def main():
     print(f"Python version: {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
     print()
     
-    # 1. Check if js2py is installed
     try:
         import js2py
     except ImportError:
@@ -163,10 +168,8 @@ def main():
         print("  pip install js2py")
         sys.exit(1)
     except Exception:
-        # It's installed but fails to import - this is expected before patching
         print("✓ js2py is installed (but needs patching)")
 
-    # 2. Patch injector.py
     injector_path = find_site_packages_path('js2py/utils/injector.py')
     if not injector_path:
         print("\n✗ Could not find injector.py automatically.")
@@ -174,7 +177,6 @@ def main():
         if not patch_injector_file(injector_path):
             sys.exit(1)
 
-    # 3. Patch jseval.py
     jseval_path = find_site_packages_path('js2py/host/jseval.py')
     if not jseval_path:
         print("\n✗ Could not find jseval.py automatically.")
@@ -182,7 +184,6 @@ def main():
         if not patch_jseval_file(jseval_path):
             sys.exit(1)
             
-    # 4. Verify both patches
     if verify_patch():
         print("\n" + "=" * 50)
         print("Patch process completed successfully!")
