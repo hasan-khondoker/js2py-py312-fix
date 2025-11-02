@@ -1,90 +1,150 @@
 #!/usr/bin/env python3
 """
-Automatic patch script for js2py Python 3.12 compatibility
+Automatic patch script for js2py Python 3.12 compatibility.
+Fixes two known issues:
+1. KeyError in injector.py due to bytecode changes.
+2. AttributeError in jseval.py related to inspect.stack().
 """
 
 import sys
 import os
 import site
+import importlib
 
-def find_injector_file():
-    """Find the injector.py file in installed packages"""
-    possible_paths = [
-        # User site-packages
-        os.path.join(site.USER_SITE, 'js2py', 'utils', 'injector.py'),
-        # System site-packages
-        os.path.join(site.getsitepackages()[0], 'js2py', 'utils', 'injector.py'),
-    ]
-    
-    # Add common locations
+def find_site_packages_path(file_rel_path):
+    """Find a file in installed site-packages and return its absolute path."""
+    # Get a list of site-packages directories
+    possible_paths = site.getsitepackages()
+    if site.USER_SITE:
+        possible_paths.insert(0, site.USER_SITE)
+
+    # Add common locations not always covered by site
     if sys.platform.startswith('linux'):
         possible_paths.append(
-            f'/home/{os.getenv("USER")}/.local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages/js2py/utils/injector.py'
+            f'/home/{os.getenv("USER")}/.local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
         )
     
-    # Termux
+    # Termux specific path
     if os.path.exists('/data/data/com.termux'):
         possible_paths.append(
-            f'/data/data/com.termux/files/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages/js2py/utils/injector.py'
+            f'/data/data/com.termux/files/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
         )
-    
+
     for path in possible_paths:
-        if os.path.exists(path):
-            return path
-    
+        full_path = os.path.join(path, file_rel_path)
+        if os.path.exists(full_path):
+            return full_path
+            
+    # Fallback for finding the library path
+    try:
+        spec = importlib.util.find_spec('js2py')
+        if spec and spec.origin:
+            base_dir = os.path.dirname(os.path.dirname(spec.origin))
+            full_path = os.path.join(base_dir, file_rel_path)
+            if os.path.exists(full_path):
+                return full_path
+    except (ImportError, AttributeError):
+        pass
+
     return None
 
-def patch_file(file_path):
-    """Apply the patch to injector.py"""
-    print(f"Patching: {file_path}")
+def patch_injector_file(file_path):
+    """Apply the patch to js2py/utils/injector.py"""
+    print(f"Checking: {file_path}")
     
     try:
-        # Read the file
         with open(file_path, 'r') as f:
             content = f.read()
         
-        # Check if already patched
-        if 'name_translations.get(inst.arg)' in content:
-            print("✓ File is already patched!")
-            return True
-        
-        # Apply patch
         old_line = 'arg = name_translations[inst.arg]'
-        new_line = 'arg = name_translations.get(inst.arg)'
-        
-        if old_line in content:
-            content = content.replace(old_line, new_line)
-            
-            # Write back
-            with open(file_path, 'w') as f:
-                f.write(content)
-            
-            print("✓ Patch applied successfully!")
+        if old_line not in content:
+            print("✓ injector.py does not need patching or is already patched.")
             return True
-        else:
-            print("✗ Could not find the line to patch. File may have been modified.")
-            return False
+
+        print(f"Patching injector.py...")
+        new_line = 'arg = name_translations.get(inst.arg)'
+        content = content.replace(old_line, new_line)
+        
+        with open(file_path, 'w') as f:
+            f.write(content)
+        
+        print("✓ Patch applied successfully to injector.py!")
+        return True
             
     except PermissionError:
-        print("✗ Permission denied. Try running with sudo:")
+        print(f"✗ Permission denied for {file_path}. Try running with sudo:")
         print(f"  sudo python3 {sys.argv[0]}")
         return False
     except Exception as e:
-        print(f"✗ Error: {e}")
+        print(f"✗ Error patching injector.py: {e}")
+        return False
+
+def patch_jseval_file(file_path):
+    """Apply the patch to js2py/host/jseval.py"""
+    print(f"Checking: {file_path}")
+    
+    try:
+        with open(file_path, 'r') as f:
+            content = f.read()
+
+        old_line = 'local_scope = inspect.stack()[3][0].f_locals["var"]'
+        if old_line not in content:
+            print("✓ jseval.py does not need patching or is already patched.")
+            return True
+
+        print(f"Patching jseval.py...")
+        new_line = 'local_scope = sys._getframe(3).f_locals["var"]'
+        
+        # Add 'import sys' if not already there
+        if 'import sys' not in content:
+            content = 'import sys\n' + content
+            
+        content = content.replace(old_line, new_line)
+        
+        with open(file_path, 'w') as f:
+            f.write(content)
+        
+        print("✓ Patch applied successfully to jseval.py!")
+        return True
+
+    except PermissionError:
+        print(f"✗ Permission denied for {file_path}. Try running with sudo:")
+        print(f"  sudo python3 {sys.argv[0]}")
+        return False
+    except Exception as e:
+        print(f"✗ Error patching jseval.py: {e}")
         return False
 
 def verify_patch():
-    """Verify that js2py can be imported"""
+    """Verify that js2py can be imported and works"""
     print("\nVerifying patch...")
     try:
         import js2py
         print("✓ js2py imported successfully!")
         
-        # Test basic functionality
+        # Test basic functionality from user's test case
         result = js2py.eval_js('2 + 2')
         if result == 4:
-            print("✓ js2py is working correctly!")
-            return True
+            print("✓ js2py.eval_js('2 + 2') returned 4.")
+        else:
+            print(f"✗ js2py.eval_js('2 + 2') returned {result} instead of 4.")
+            return False
+
+        js_code = """
+        function greet(name) {
+            return "Hello, " + name + "!";
+        }
+        greet("World");
+        """
+        result = js2py.eval_js(js_code)
+        if result == "Hello, World!":
+            print("✓ js2py.eval_js with function returned 'Hello, World!'.")
+        else:
+            print(f"✗ js2py.eval_js with function returned {result}.")
+            return False
+            
+        print("✓ js2py is working correctly!")
+        return True
     except Exception as e:
         print(f"✗ Verification failed: {e}")
         return False
@@ -95,34 +155,40 @@ def main():
     print(f"Python version: {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
     print()
     
-    # Check if js2py is installed
+    # 1. Check if js2py is installed
     try:
         import js2py
-        print("✓ js2py is installed")
     except ImportError:
         print("✗ js2py is not installed. Install it first:")
         print("  pip install js2py")
         sys.exit(1)
     except Exception:
-        # It's installed but fails to import - this is expected
+        # It's installed but fails to import - this is expected before patching
         print("✓ js2py is installed (but needs patching)")
-    
-    # Find the file
-    injector_path = find_injector_file()
-    
+
+    # 2. Patch injector.py
+    injector_path = find_site_packages_path('js2py/utils/injector.py')
     if not injector_path:
         print("\n✗ Could not find injector.py automatically.")
-        print("\nPlease locate it manually and edit line 121:")
-        print("  Change: arg = name_translations[inst.arg]")
-        print("  To:     arg = name_translations.get(inst.arg)")
-        sys.exit(1)
-    
-    # Apply patch
-    if patch_file(injector_path):
-        verify_patch()
-        print("\n" + "=" * 50)
-        print("Patch completed successfully!")
     else:
+        if not patch_injector_file(injector_path):
+            sys.exit(1)
+
+    # 3. Patch jseval.py
+    jseval_path = find_site_packages_path('js2py/host/jseval.py')
+    if not jseval_path:
+        print("\n✗ Could not find jseval.py automatically.")
+    else:
+        if not patch_jseval_file(jseval_path):
+            sys.exit(1)
+            
+    # 4. Verify both patches
+    if verify_patch():
+        print("\n" + "=" * 50)
+        print("Patch process completed successfully!")
+    else:
+        print("\n" + "=" * 50)
+        print("Patch process completed, but verification failed.")
         sys.exit(1)
 
 if __name__ == '__main__':
