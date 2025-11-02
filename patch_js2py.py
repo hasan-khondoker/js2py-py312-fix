@@ -53,14 +53,12 @@ def patch_injector_file(file_path):
         with open(file_path, 'r') as f:
             content = f.read()
         
-        # Use regex to find the line, ignoring whitespace variations
         pattern = re.compile(r"arg\s*=\s*name_translations\[inst\.arg\]")
         if not pattern.search(content):
             print("✓ injector.py does not need patching or is already patched.")
             return True
 
         print(f"Patching injector.py...")
-        # Replace with .get()
         new_content = pattern.sub("arg = name_translations.get(inst.arg)", content)
         
         with open(file_path, 'w') as f:
@@ -78,26 +76,45 @@ def patch_injector_file(file_path):
         return False
 
 def patch_jseval_file(file_path):
-    """Apply the patch to js2py/host/jseval.py"""
+    """Apply the patch to js2py/host/jseval.py using importlib."""
     print(f"Checking: {file_path}")
     
     try:
         with open(file_path, 'r') as f:
             content = f.read()
 
-        old_line = 'local_scope = inspect.stack()[3][0].f_locals[\'var\']'
-        if old_line not in content:
-            print("✓ jseval.py does not need patching or is already patched.")
+        # The new, robust way to get the scope
+        new_line = "local_scope = importlib.import_module('sys')._getframe(3).f_locals['var']"
+        if new_line in content:
+            print("✓ jseval.py is already patched with the latest fix.")
             return True
 
-        print(f"Patching jseval.py...")
-        new_line = 'local_scope = sys._getframe(3).f_locals[\'var\']'
+        print(f"Patching jseval.py with importlib fix...")
+
+        # Add the required import if not present
+        if 'import importlib' not in content:
+            content = 'import importlib\n' + content
+
+        # Remove the old, problematic import sys
+        content = content.replace('import sys\n', '')
+
+        # Replace previous attempts or the original line
+        lines_to_replace = [
+            "local_scope = inspect.stack()[3][0].f_locals['var']",
+            "local_scope = sys._getframe(3).f_locals['var']"
+        ]
+
+        found_line_to_replace = False
+        for line in lines_to_replace:
+            if line in content:
+                content = content.replace(line, new_line)
+                found_line_to_replace = True
+                break
         
-        if 'import sys' not in content:
-            content = 'import sys\n' + content
-            
-        content = content.replace(old_line, new_line)
-        
+        if not found_line_to_replace:
+            print("✗ Could not find the line to patch in jseval.py. It may have been modified.")
+            return False
+
         with open(file_path, 'w') as f:
             f.write(content)
         
@@ -116,13 +133,11 @@ def verify_patch():
     """Verify that js2py can be imported and works"""
     print("\nVerifying patch...")
     try:
-        # Clear any cached modules
-        if 'js2py' in sys.modules:
-            del sys.modules['js2py']
-        if 'js2py.utils.injector' in sys.modules:
-            del sys.modules['js2py.utils.injector']
-        if 'js2py.host.jseval' in sys.modules:
-            del sys.modules['js2py.host.jseval']
+        # Clear any cached modules to ensure patched code is used
+        modules_to_clear = ['js2py', 'js2py.utils.injector', 'js2py.host.jseval']
+        for module in modules_to_clear:
+            if module in sys.modules:
+                del sys.modules[module]
 
         import js2py
         print("✓ js2py imported successfully!")
@@ -136,9 +151,9 @@ def verify_patch():
 
         js_code = """
         function greet(name) {
-            return "Hello, " + name + "!";
+            return \"Hello, " + name + "!\";
         }
-        greet("World");
+        greet(\"World\");
         """
         result = js2py.eval_js(js_code)
         if result == "Hello, World!":
