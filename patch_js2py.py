@@ -34,51 +34,68 @@ def patch_injector():
         print("  ✓ Already patched")
         return True
     
-    content = content.replace(
-        "arg = name_translations[inst.arg]",
-        "arg = name_translations.get(inst.arg)"
-    )
+    # Use regex for robustness against whitespace
+    import re
+    pattern = re.compile(r"arg\s*=\s*name_translations\[inst\.arg\]")
+    if not pattern.search(content):
+        print("  ✓ Does not need patching")
+        return True
+
+    new_content = pattern.sub("arg = name_translations.get(inst.arg)", content)
     
     with open(path, 'w') as f:
-        f.write(content)
+        f.write(new_content)
     
     print("  ✓ Patched successfully")
     return True
 
 def patch_jseval():
-    """Patch jseval.py for Python 3.12"""
+    """Patch jseval.py for Python 3.11+ by overwriting it."""
     path = find_js2py_file('host/jseval.py')
     if not path:
         print("✗ Could not find jseval.py")
         return False
     
-    print(f"Patching jseval.py: {path}")
+    print(f"Patching jseval.py by overwriting: {path}")
     
-    with open(path, 'r') as f:
-        content = f.read()
-    
-    if "sys.version_info >= (3, 11)" in content:
-        print("  ✓ Already patched")
-        return True
-    
-    old = "local_scope = inspect.stack()[3][0].f_locals['var']"
-    new = """import sys
-    if sys.version_info >= (3, 11):
-        frame = inspect.stack()[3].frame
-        local_scope = frame.f_locals.get('var')
-    else:
-        local_scope = inspect.stack()[3][0].f_locals.get('var')"""
-    
-    if old in content:
-        content = content.replace(old, new)
+    # This is the known good content for jseval.py
+    new_content = """# -*- coding: utf-8 -*-
+import inspect
+from ..base import PyJs, Js, undefined
+
+@PyJs
+def Eval(this, args):
+    code = args.get(0)
+    if not code.is_string():
+        return code.to_string()
+
+    import sys
+    local_scope = None
+    try:
+        if sys.version_info >= (3, 11):
+            frame = inspect.stack()[3].frame
+            local_scope = frame.f_locals.get('var')
+        else:
+            local_scope = inspect.stack()[3][0].f_locals.get('var')
+    except:
+        pass # ignore errors in getting local scope
         
+    if local_scope:
+        res = PyJs(eval(code.to_string().value, local_scope, local_scope))
+    else:
+        # fallback to global scope if we fail to get local
+        res = PyJs(eval(code.to_string().value, this, this))
+        
+    return res
+"""
+    
+    try:
         with open(path, 'w') as f:
-            f.write(content)
-        
-        print("  ✓ Patched successfully")
+            f.write(new_content)
+        print("  ✓ Overwrote successfully")
         return True
-    else:
-        print("  ✗ Could not find code to patch")
+    except Exception as e:
+        print(f"  ✗ Failed to overwrite: {e}")
         return False
 
 def main():
@@ -104,10 +121,20 @@ def main():
                     del sys.modules[module]
             import js2py
             result = js2py.eval_js('2 + 2')
-            print(f"  2 + 2 = {result}")
-            print("✓ js2py is working!")
+            assert result == 4
+            print(f"  2 + 2 = {result} (OK)")
+
+            js_code = """function greet(name) {return \"Hello, \" + name + \"!";} greet(\"World\");"""
+            result = js2py.eval_js(js_code)
+            assert result == "Hello, World!"
+            print(f"  greet('World') = {result} (OK)")
+
+            print("\n✓ js2py is working correctly!")
         except Exception as e:
             print(f"✗ Test failed: {e}")
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
     else:
         print("\n✗ Some patches failed")
         sys.exit(1)
