@@ -1,143 +1,117 @@
 #!/usr/bin/env python3
+"""
+Final, correct patch script for js2py to add Python 3.12 compatibility.
+Based on user-provided instructions.
+"""
+
 import sys
 import os
-import site
+import subprocess
+import sysconfig
 
-def find_js2py_file(filename):
-    """Find a js2py file"""
-    possible_bases = [
-        '/data/data/com.termux/files/usr/lib/python3.12/site-packages',
-        site.getsitepackages()[0] if site.getsitepackages() else None,
-        site.USER_SITE,
-    ]
-    
-    for base in possible_bases:
-        if base and os.path.exists(base):
-            path = os.path.join(base, 'js2py', filename)
-            if os.path.exists(path):
-                return path
-    return None
-
-def patch_injector():
-    """Patch injector.py for Python 3.12"""
-    path = find_js2py_file('utils/injector.py')
-    if not path:
-        print("✗ Could not find injector.py")
+def run_cmd(command, description):
+    """Runs a command and checks for errors."""
+    print(f"- {description}...")
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"  ✗ ERROR: {result.stderr}")
         return False
-    
-    print(f"Patching injector.py: {path}")
-    
-    with open(path, 'r') as f:
-        content = f.read()
-    
-    if 'name_translations.get(inst.arg)' in content:
-        print("  ✓ Already patched")
-        return True
-    
-    # Use regex for robustness against whitespace
-    import re
-    pattern = re.compile(r"arg\s*=\s*name_translations\[inst\.arg\]")
-    if not pattern.search(content):
-        print("  ✓ Does not need patching")
-        return True
-
-    new_content = pattern.sub("arg = name_translations.get(inst.arg)", content)
-    
-    with open(path, 'w') as f:
-        f.write(new_content)
-    
-    print("  ✓ Patched successfully")
+    print(f"  ✓ Success")
     return True
 
-def patch_jseval():
-    """Patch jseval.py for Python 3.11+ by overwriting it."""
-    path = find_js2py_file('host/jseval.py')
-    if not path:
-        print("✗ Could not find jseval.py")
-        return False
-    
-    print(f"Patching jseval.py by overwriting: {path}")
-    
-    # This is the known good content for jseval.py
-    new_content = """# -*- coding: utf-8 -*-
-import inspect
-from ..base import PyJs, Js, undefined
-
-@PyJs
-def Eval(this, args):
-    code = args.get(0)
-    if not code.is_string():
-        return code.to_string()
-
-    import sys
-    local_scope = None
+def apply_patches():
+    """Applies the series of required patches to the js2py library files."""
+    print("\n- Applying patches...")
     try:
-        if sys.version_info >= (3, 11):
-            frame = inspect.stack()[3].frame
-            local_scope = frame.f_locals.get('var')
+        site_packages = sysconfig.get_paths()['purelib']
+
+        # === Patch 1: translating_nodes.py ===
+        file_to_patch_1 = os.path.join(site_packages, 'js2py', 'translators', 'translating_nodes.py')
+        print(f"  - Patching {file_to_patch_1}")
+        with open(file_to_patch_1, 'r') as f:
+            content = f.read()
+        if 'six.integer_types[-1](1e8)' in content:
+            print("    ✓ Already patched.")
         else:
-            local_scope = inspect.stack()[3][0].f_locals.get('var')
-    except:
-        pass # ignore errors in getting local scope
+            content = content.replace('random.randrange(1e8))', 'random.randrange(six.integer_types[-1](1e8)))')
+            with open(file_to_patch_1, 'w') as f:
+                f.write(content)
+            print("    ✓ Patch applied.")
+
+        # === Patch 2: injector.py ===
+        file_to_patch_2 = os.path.join(site_packages, 'js2py', 'utils', 'injector.py')
+        print(f"  - Patching {file_to_patch_2}")
+        with open(file_to_patch_2, 'r') as f:
+            content = f.read()
         
-    if local_scope:
-        res = PyJs(eval(code.to_string().value, local_scope, local_scope))
-    else:
-        # fallback to global scope if we fail to get local
-        res = PyJs(eval(code.to_string().value, this, this))
-        
-    return res
-"""
-    
-    try:
-        with open(path, 'w') as f:
-            f.write(new_content)
-        print("  ✓ Overwrote successfully")
+        patches = {
+            "LOAD_GLOBAL = opcode.opmap['LOAD_GLOBAL']\nSTORE_FAST = opcode.opmap['STORE_FAST']":
+                "LOAD_GLOBAL = opcode.opmap['LOAD_GLOBAL']\nLOAD_ATTR = opcode.opmap.get('LOAD_ATTR')\nSTORE_FAST = opcode.opmap['STORE_FAST']",
+            
+            "is_new_bytecode = sys.version_info >= (3, 11)\n    # Now we modify the actual bytecode":
+                "is_new_bytecode = sys.version_info >= (3, 11)\n    is_new_load_attr = sys.version_info >= (3, 12)\n    # Now we modify the actual bytecode",
+            
+            "if inst.opcode == LOAD_GLOBAL:":
+                "if inst.opcode == LOAD_GLOBAL or (is_new_load_attr and inst.opcode == LOAD_ATTR):"
+        }
+
+        for old, new in patches.items():
+            if new in content:
+                print(f"    ✓ Patch section already applied: '{new[:20]}...'")
+            else:
+                content = content.replace(old, new)
+                print(f"    ✓ Applied patch section: '{new[:20]}...'")
+
+        with open(file_to_patch_2, 'w') as f:
+            f.write(content)
+
+        print("  ✓ All patches applied.")
         return True
+
+    except FileNotFoundError as e:
+        print(f"  ✗ ERROR: Could not find file to patch: {e.filename}")
+        return False
     except Exception as e:
-        print(f"  ✗ Failed to overwrite: {e}")
+        print(f"  ✗ ERROR: An unexpected error occurred: {e}")
         return False
 
 def main():
     print("=" * 60)
-    print("js2py Python 3.12 Complete Patcher")
+    print("js2py Python 3.12 Final Patcher")
     print("=" * 60)
-    
-    success = True
-    success &= patch_injector()
-    success &= patch_jseval()
-    
-    if success:
-        print("\n" + "=" * 60)
-        print("✓ All patches applied successfully!")
-        print("=" * 60)
-        
-        print("\nTesting js2py...")
-        try:
-            # Clear any cached modules
-            modules_to_clear = ['js2py', 'js2py.utils.injector', 'js2py.host.jseval', 'js2py.base']
-            for module in modules_to_clear:
-                if module in sys.modules:
-                    del sys.modules[module]
-            import js2py
-            result = js2py.eval_js('2 + 2')
-            assert result == 4
-            print(f"  2 + 2 = {result} (OK)")
 
-            js_code = """function greet(name) {return \"Hello, \" + name + \"!";} greet(\"World\");"""
-            result = js2py.eval_js(js_code)
-            assert result == "Hello, World!"
-            print(f"  greet('World') = {result} (OK)")
-
-            print("\n✓ js2py is working correctly!")
-        except Exception as e:
-            print(f"✗ Test failed: {e}")
-            import traceback
-            traceback.print_exc()
-            sys.exit(1)
-    else:
-        print("\n✗ Some patches failed")
+    # 1. Reinstall js2py to ensure a clean state
+    if not run_cmd([sys.executable, '-m', 'pip', 'uninstall', '-y', 'js2py'], "Uninstalling existing js2py"):
+        # This is not a fatal error, it might not have been installed
+        print("  - Continuing...")
+    if not run_cmd([sys.executable, '-m', 'pip', 'install', 'js2py==0.74'], "Installing js2py v0.74"):
         sys.exit(1)
+
+    # 2. Apply the new, correct patches
+    if not apply_patches():
+        sys.exit(1)
+
+    # 3. Verify the fix
+    print("\n- Verifying patches...")
+    test_code = """
+import js2py
+print('  - js2py imported successfully.')
+result = js2py.eval_js('2 + 2')
+assert result == 4
+print(f'  - js2py.eval_js("2 + 2") returned {result}. (OK)')
+js_code = \"""function greet(name) {return \"Hello, \" + name + \"!\";}
+greet(\"World\");"""
+result = js2py.eval_js(js_code)
+assert result == 'Hello, World!'
+print(f'  - js2py.eval_js with function returned \"{result}\". (OK)')
+"""
+    if not run_cmd([sys.executable, '-c', test_code], "Running test code"):
+        print("\n✗ Verification failed.")
+        sys.exit(1)
+
+    print("\n" + "=" * 60)
+    print("✓ js2py patched and verified successfully!")
+    print("=" * 60)
 
 if __name__ == '__main__':
     main()
