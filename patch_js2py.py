@@ -82,8 +82,7 @@ def main():
 
     # 1. Reinstall js2py to ensure a clean state
     if not run_cmd([sys.executable, '-m', 'pip', 'uninstall', '-y', 'js2py'], "Uninstalling existing js2py"):
-        # This is not a fatal error, it might not have been installed
-        print("  - Continuing...")
+        print("  - (Note: js2py was not installed, which is OK)")
     if not run_cmd([sys.executable, '-m', 'pip', 'install', 'js2py==0.74'], "Installing js2py v0.74"):
         sys.exit(1)
 
@@ -99,8 +98,7 @@ print('  - js2py imported successfully.')
 result = js2py.eval_js('2 + 2')
 assert result == 4
 print(f'  - js2py.eval_js("2 + 2") returned {result}. (OK)')
-js_code = \"""function greet(name) {return \"Hello, \" + name + \"!\";}
-greet(\"World\");"""
+js_code = 'function greet(name) {return \"Hello, \" + name + \"!\";} greet(\"World\");'
 result = js2py.eval_js(js_code)
 assert result == 'Hello, World!'
 print(f'  - js2py.eval_js with function returned \"{result}\". (OK)')
