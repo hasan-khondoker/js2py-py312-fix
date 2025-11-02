@@ -24,18 +24,6 @@ Simply run the patch script. It will handle uninstalling any existing `js2py` ve
 python patch_js2py.py
 ```
 
-## Manual Patch Details
-
-The script automates the following changes:
-
-**1. In `js2py/utils/injector.py`:**
-   - Adds the `LOAD_ATTR` opcode to internal mappings.
-   - Adds a version check for Python 3.12+.
-   - Modifies the bytecode injection logic to correctly handle the new `LOAD_ATTR` opcode.
-
-**2. In `js2py/translators/translating_nodes.py`:**
-   - Corrects a `TypeError` by ensuring an integer is passed to `random.randrange`.
-
 ## Usage
 
 After patching, use js2py normally:
@@ -46,4 +34,32 @@ import js2py
 # Evaluate JavaScript
 result = js2py.eval_js('2 + 2')
 print(result)  # 4
+
+# Run JavaScript code
+js_code = """
+function greet(name) {
+    return "Hello, " + name + "!";
+}
+greet("World");
+"""
+print(js2py.eval_js(js_code))  # Hello, World!
 ```
+
+## Contributing
+
+Found an issue or have an improvement? Please open an issue or submit a pull request. Contributions are welcome!
+
+## License
+
+This patch script is released under the MIT License. The `js2py` library itself is under its own respective license.
+
+## Credits
+
+- **Original `js2py` library:** [PiotrDabkowski/Js2Py](https://github.com/PiotrDabkowski/Js2Py)
+- **Fix discovered by:** [Your Name]
+
+## Note on Alternatives
+
+As the original `js2py` library is not actively maintained, you may want to consider more modern alternatives for new projects:
+- [PyMiniRacer](https://github.com/sqreen/PyMiniRacer)
+- [PyExecJS](https://github.com/doloopwhile/PyExecJS)
