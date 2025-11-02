@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 Automatic patch script for js2py Python 3.12 compatibility.
-Fixes two known issues:
-1. KeyError in injector.py due to bytecode changes.
+Fixes three known issues:
+1. KeyError in injector.py.
 2. Scope-related errors in jseval.py.
+3. AttributeError in base.py during error construction.
 """
 
 import sys
@@ -46,31 +47,21 @@ def find_site_packages_path(file_rel_path):
     return None
 
 def patch_injector_file(file_path):
-    """Apply the patch to js2py/utils/injector.py using regex for robustness."""
+    """Apply the patch to js2py/utils/injector.py."""
     print(f"Checking: {file_path}")
-    
     try:
         with open(file_path, 'r') as f:
             content = f.read()
-        
         pattern = re.compile(r"arg\s*=\s*name_translations\[inst\.arg\]")
         if not pattern.search(content):
-            print("✓ injector.py does not need patching or is already patched.")
+            print("✓ injector.py is already patched.")
             return True
-
         print(f"Patching injector.py...")
         new_content = pattern.sub("arg = name_translations.get(inst.arg)", content)
-        
         with open(file_path, 'w') as f:
             f.write(new_content)
-        
         print("✓ Patch applied successfully to injector.py!")
         return True
-            
-    except PermissionError:
-        print(f"✗ Permission denied for {file_path}. Try running with sudo:")
-        print(f"  sudo python3 {sys.argv[0]}")
-        return False
     except Exception as e:
         print(f"✗ Error patching injector.py: {e}")
         return False
@@ -78,14 +69,10 @@ def patch_injector_file(file_path):
 def patch_jseval_file(file_path):
     """Overwrites jseval.py with a robustly patched version."""
     print(f"Checking and patching: {file_path}")
-
     new_content = """# -*- coding: utf-8 -*-
 import sys
 from ..base import PyJs, Js, undefined
 
-# This is a hack to get the caller's scope.
-# It grabs a reference to the real _getframe function at module load time
-# to protect it from being rebound by the js2py runtime.
 _getframe = sys._getframe
 
 @PyJs
@@ -93,36 +80,61 @@ def Eval(this, args):
     code = args.get(0)
     if not code.is_string():
         return code.to_string()
-    
-    # Use the direct reference to _getframe to get the caller's scope.
     try:
         local_scope = _getframe(3).f_locals['var']
         res = PyJs(eval(code.to_string().value, local_scope, local_scope))
     except:
-        # fallback to global scope if we fail to get local
         res = PyJs(eval(code.to_string().value, this, this))
-
     return res
 """
-    
     try:
         with open(file_path, 'w') as f:
             f.write(new_content)
-        print("✓ Successfully overwrote jseval.py with patched version.")
+        print("✓ Successfully overwrote jseval.py.")
         return True
-    except PermissionError:
-        print(f"✗ Permission denied for {file_path}. Try running with sudo:")
-        print(f"  sudo python3 {sys.argv[0]}")
-        return False
     except Exception as e:
         print(f"✗ Error overwriting jseval.py: {e}")
+        return False
+
+def patch_base_file(file_path):
+    """Apply the patch to js2py/base.py for error handling."""
+    print(f"Checking: {file_path}")
+    try:
+        with open(file_path, 'r') as f:
+            content = f.read()
+        
+        old_type_error = """@PyJs
+def TypeError(this, args):
+    message = args.get(0)
+    return PyJsError(None if message.is_undefined() else message,
+                     '%s is not a function' % message.to_string().value)"""
+
+        new_type_error = """@PyJs
+def TypeError(this, args):
+    message = args.get(0)
+    err = PyJsError(None if message.is_undefined() else message)
+    err.message = '%s is not a function' % message.to_string().value
+    return err"""
+
+        if old_type_error not in content:
+            print("✓ base.py TypeError is already patched.")
+            return True
+
+        print("Patching base.py...")
+        new_content = content.replace(old_type_error, new_type_error)
+        with open(file_path, 'w') as f:
+            f.write(new_content)
+        print("✓ Patch applied successfully to base.py!")
+        return True
+    except Exception as e:
+        print(f"✗ Error patching base.py: {e}")
         return False
 
 def verify_patch():
     """Verify that js2py can be imported and works"""
     print("\nVerifying patch...")
     try:
-        modules_to_clear = ['js2py', 'js2py.utils.injector', 'js2py.host.jseval']
+        modules_to_clear = ['js2py', 'js2py.utils.injector', 'js2py.host.jseval', 'js2py.base']
         for module in modules_to_clear:
             if module in sys.modules:
                 del sys.modules[module]
@@ -137,12 +149,7 @@ def verify_patch():
             print(f"✗ js2py.eval_js('2 + 2') returned {result} instead of 4.")
             return False
 
-        js_code = """
-        function greet(name) {
-            return "Hello, " + name + "!";
-        }
-        greet("World");
-        """
+        js_code = """function greet(name) {return \"Hello, \" + name + \"!\";}"""
         result = js2py.eval_js(js_code)
         if result == "Hello, World!":
             print("✓ js2py.eval_js with function returned 'Hello, World!'.")
@@ -161,32 +168,21 @@ def verify_patch():
 def main():
     print("js2py Python 3.12 Patcher")
     print("=" * 50)
-    print(f"Python version: {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
-    print()
     
-    try:
-        import js2py
-    except ImportError:
-        print("✗ js2py is not installed. Install it first:")
-        print("  pip install js2py")
-        sys.exit(1)
-    except Exception:
-        print("✓ js2py is installed (but needs patching)")
-
+    # Find paths
     injector_path = find_site_packages_path('js2py/utils/injector.py')
-    if not injector_path:
-        print("\n✗ Could not find injector.py automatically.")
-    else:
-        if not patch_injector_file(injector_path):
-            sys.exit(1)
-
     jseval_path = find_site_packages_path('js2py/host/jseval.py')
-    if not jseval_path:
-        print("\n✗ Could not find jseval.py automatically.")
-    else:
-        if not patch_jseval_file(jseval_path):
-            sys.exit(1)
+    base_path = find_site_packages_path('js2py/base.py')
+
+    # Patch files
+    if injector_path and not patch_injector_file(injector_path):
+        sys.exit(1)
+    if jseval_path and not patch_jseval_file(jseval_path):
+        sys.exit(1)
+    if base_path and not patch_base_file(base_path):
+        sys.exit(1)
             
+    # Verify
     if verify_patch():
         print("\n" + "=" * 50)
         print("Patch process completed successfully!")
