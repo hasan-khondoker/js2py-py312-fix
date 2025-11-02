@@ -1,5 +1,8 @@
 # js2py Python 3.12 Fix
 
+![Python Version](https://img.shields.io/badge/python-3.12-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 A simple patch to make js2py work with Python 3.12+
 
 ## Problem
