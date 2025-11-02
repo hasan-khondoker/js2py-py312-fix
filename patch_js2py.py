@@ -3,7 +3,7 @@
 Automatic patch script for js2py Python 3.12 compatibility.
 Fixes two known issues:
 1. KeyError in injector.py due to bytecode changes.
-2. AttributeError in jseval.py related to inspect.stack().
+2. Scope-related errors in jseval.py.
 """
 
 import sys
@@ -76,64 +76,52 @@ def patch_injector_file(file_path):
         return False
 
 def patch_jseval_file(file_path):
-    """Apply the patch to js2py/host/jseval.py using importlib."""
-    print(f"Checking: {file_path}")
+    """Overwrites jseval.py with a robustly patched version."""
+    print(f"Checking and patching: {file_path}")
+
+    new_content = """# -*- coding: utf-8 -*-
+import sys
+from ..base import PyJs, Js, undefined
+
+# This is a hack to get the caller's scope.
+# It grabs a reference to the real _getframe function at module load time
+# to protect it from being rebound by the js2py runtime.
+_getframe = sys._getframe
+
+@PyJs
+def Eval(this, args):
+    code = args.get(0)
+    if not code.is_string():
+        return code.to_string()
+    
+    # Use the direct reference to _getframe to get the caller's scope.
+    try:
+        local_scope = _getframe(3).f_locals['var']
+        res = PyJs(eval(code.to_string().value, local_scope, local_scope))
+    except:
+        # fallback to global scope if we fail to get local
+        res = PyJs(eval(code.to_string().value, this, this))
+
+    return res
+"""
     
     try:
-        with open(file_path, 'r') as f:
-            content = f.read()
-
-        # The new, robust way to get the scope
-        new_line = "local_scope = importlib.import_module('sys')._getframe(3).f_locals['var']"
-        if new_line in content:
-            print("✓ jseval.py is already patched with the latest fix.")
-            return True
-
-        print(f"Patching jseval.py with importlib fix...")
-
-        # Add the required import if not present
-        if 'import importlib' not in content:
-            content = 'import importlib\n' + content
-
-        # Remove the old, problematic import sys
-        content = content.replace('import sys\n', '')
-
-        # Replace previous attempts or the original line
-        lines_to_replace = [
-            "local_scope = inspect.stack()[3][0].f_locals['var']",
-            "local_scope = sys._getframe(3).f_locals['var']"
-        ]
-
-        found_line_to_replace = False
-        for line in lines_to_replace:
-            if line in content:
-                content = content.replace(line, new_line)
-                found_line_to_replace = True
-                break
-        
-        if not found_line_to_replace:
-            print("✗ Could not find the line to patch in jseval.py. It may have been modified.")
-            return False
-
         with open(file_path, 'w') as f:
-            f.write(content)
-        
-        print("✓ Patch applied successfully to jseval.py!")
+            f.write(new_content)
+        print("✓ Successfully overwrote jseval.py with patched version.")
         return True
-
     except PermissionError:
         print(f"✗ Permission denied for {file_path}. Try running with sudo:")
         print(f"  sudo python3 {sys.argv[0]}")
         return False
     except Exception as e:
-        print(f"✗ Error patching jseval.py: {e}")
+        print(f"✗ Error overwriting jseval.py: {e}")
         return False
 
 def verify_patch():
     """Verify that js2py can be imported and works"""
     print("\nVerifying patch...")
     try:
-        # Clear any cached modules to ensure patched code is used
         modules_to_clear = ['js2py', 'js2py.utils.injector', 'js2py.host.jseval']
         for module in modules_to_clear:
             if module in sys.modules:
@@ -151,9 +139,9 @@ def verify_patch():
 
         js_code = """
         function greet(name) {
-            return \"Hello, " + name + "!\";
+            return "Hello, " + name + "!";
         }
-        greet(\"World\");
+        greet("World");
         """
         result = js2py.eval_js(js_code)
         if result == "Hello, World!":
